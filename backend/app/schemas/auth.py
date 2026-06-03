@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, Field
 
 
 class LoginRequest(BaseModel):
@@ -21,7 +21,7 @@ class RefreshRequest(BaseModel):
 
 class CurrentUser(BaseModel):
     id: str
-    email: str
+    email: str = Field(min_length=1, max_length=254)
     full_name: str
     role: str
     is_active: bool
