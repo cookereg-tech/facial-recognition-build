@@ -1,0 +1,67 @@
+# Customer Recognition System — full local stack.
+# Educational use only. See PRIVACY.md before pointing the worker at any real camera.
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: crs
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-crs}
+      POSTGRES_DB: crs
+    volumes:
+      - db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U crs"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    build: ./backend
+    entrypoint: ["bash", "docker-entrypoint.sh"]
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://crs:${POSTGRES_PASSWORD:-crs}@db:5432/crs
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      - media:/data/media
+      - models:/home/crs/.insightface
+    expose:
+      - "8000"
+    restart: unless-stopped
+
+  worker:
+    build: ./backend
+    command: ["python", "-m", "app.workers.camera_worker"]
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://crs:${POSTGRES_PASSWORD:-crs}@db:5432/crs
+      API_INTERNAL_URL: http://api:8000
+    depends_on:
+      - api
+    volumes:
+      - media:/data/media
+      - models:/home/crs/.insightface
+    restart: unless-stopped
+    # To use a real local webcam, pass the device through (Linux host):
+    # devices:
+    #   - "/dev/video0:/dev/video0"
+    # For an RTSP/ONVIF camera, set CAMERA_SOURCE in .env instead.
+
+  web:
+    build: ./frontend
+    depends_on:
+      - api
+    ports:
+      - "443:443"
+      - "80:80"
+    volumes:
+      - media:/data/media:ro
+    restart: unless-stopped
+
+volumes:
+  db_data:
+  media:
+  models:

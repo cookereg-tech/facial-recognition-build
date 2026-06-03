@@ -1,0 +1,36 @@
+# --- Web / API ---
+fastapi==0.115.5
+uvicorn[standard]==0.32.1
+pydantic==2.10.3
+pydantic-settings==2.6.1
+email-validator==2.2.0
+python-multipart==0.0.18
+websockets==14.1
+
+# --- Auth / security ---
+pyjwt==2.10.1
+argon2-cffi==23.1.0
+cryptography==44.0.0
+slowapi==0.1.9
+itsdangerous==2.2.0
+
+# --- Database ---
+sqlalchemy==2.0.36
+alembic==1.14.0
+psycopg[binary]==3.2.3
+
+# --- Observability ---
+prometheus-client==0.21.1
+structlog==24.4.0
+
+# --- Computer vision / recognition (heavy; required at runtime) ---
+# Installed in the production/worker image. The recognition engine degrades to a
+# deterministic stub embedder when these are absent (used in CI / light dev).
+numpy==2.1.3
+opencv-python-headless==4.10.0.84
+onnxruntime==1.20.1
+insightface==0.7.3
+faiss-cpu==1.9.0.post1
+
+# --- Optional OCR (feature-flagged, off by default) ---
+# paddleocr==2.9.1
