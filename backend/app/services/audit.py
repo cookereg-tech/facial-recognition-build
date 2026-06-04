@@ -1,4 +1,4 @@
-"""Central audit-logging helper. Call ``record`` for every privacy/security action."""
+﻿"""Central audit-logging helper. Call ``record`` for every privacy/security action."""
 
 from __future__ import annotations
 
@@ -23,6 +23,7 @@ class AuditAction:
     CONFIG_CHANGED = "system.config_changed"
     USER_CREATED = "admin.user_created"
     USER_UPDATED = "admin.user_updated"
+    USER_DELETED = "admin.user_deleted"
     RETENTION_PURGE = "system.retention_purge"
 
 

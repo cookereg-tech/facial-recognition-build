@@ -1,4 +1,4 @@
-"""FastAPI application factory and entrypoint."""
+﻿"""FastAPI application factory and entrypoint."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse
+from fastapi.staticfiles import StaticFiles
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
@@ -21,6 +22,7 @@ from app.core.rate_limit import limiter
 from app.core.scheduler import retention_loop
 from app.db.session import session_scope
 from app.recognition.engine import engine
+from app.services import storage
 
 log = get_logger("crs.main")
 
@@ -29,14 +31,12 @@ log = get_logger("crs.main")
 async def lifespan(app: FastAPI):
     configure_logging(settings.debug)
     log.info("starting", environment=settings.environment, version="0.1.0")
-    # Warm the recognition index from the consenting-customer set.
     try:
         with session_scope() as db:
             engine.reload(db)
-    except Exception as exc:  # noqa: BLE001 - DB may not be migrated yet in some flows
+    except Exception as exc:  # noqa: BLE001
         log.warning("index_warm_failed", error=str(exc))
 
-    # Start the daily retention sweep (skipped under tests).
     stop = asyncio.Event()
     task: asyncio.Task | None = None
     if settings.environment != "test":
@@ -56,7 +56,7 @@ def create_app() -> FastAPI:
         version="0.1.0",
         description=(
             "Educational consent-based customer recognition system. "
-            "See PRIVACY.md — not for deployment against non-consenting people."
+            "See PRIVACY.md - not for deployment against non-consenting people."
         ),
         lifespan=lifespan,
         docs_url="/docs",
@@ -78,6 +78,9 @@ def create_app() -> FastAPI:
 
     app.include_router(api_router, prefix=settings.api_v1_prefix)
 
+    storage.MEDIA_ROOT.mkdir(parents=True, exist_ok=True)
+    app.mount("/media", StaticFiles(directory=str(storage.MEDIA_ROOT)), name="media")
+
     @app.get("/health", tags=["system"])
     def health() -> dict[str, object]:
         return {
@@ -92,7 +95,7 @@ def create_app() -> FastAPI:
 
     @app.get("/", include_in_schema=False)
     def root() -> PlainTextResponse:
-        return PlainTextResponse("CRS API. See /docs. Educational use only — see PRIVACY.md.")
+        return PlainTextResponse("CRS API. See /docs. Educational use only - see PRIVACY.md.")
 
     return app
 

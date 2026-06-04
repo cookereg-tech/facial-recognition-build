@@ -1,4 +1,4 @@
-"""Admin endpoints: user management, audit logs, system settings, data export,
+﻿"""Admin endpoints: user management, audit logs, system settings, data export,
 retention trigger."""
 
 from __future__ import annotations
@@ -9,13 +9,14 @@ from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import StreamingResponse
-from sqlalchemy import select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_client_ip, require_admin
 from app.core.security import hash_password
 from app.db.session import get_db
 from app.models.audit import AuditLog
+from app.models.refresh_token import RefreshToken
 from app.models.role import Role
 from app.models.setting import SystemSetting
 from app.models.user import User
@@ -32,6 +33,22 @@ from app.services.audit import AuditAction
 from app.services.retention import purge_expired
 
 router = APIRouter()
+
+
+def _user_out(user: User) -> UserOut:
+    return UserOut(
+        id=user.id, email=user.email, full_name=user.full_name,
+        role=user.role_name, is_active=user.is_active, created_at=user.created_at,
+    )
+
+
+def _admin_count(db: Session) -> int:
+    return db.execute(
+        select(func.count())
+        .select_from(User)
+        .join(Role, Role.id == User.role_id)
+        .where(Role.name == "admin", User.is_active.is_(True))
+    ).scalar_one()
 
 
 # ----------------------------- User management -----------------------------
@@ -59,20 +76,13 @@ def create_user(
     )
     db.commit()
     db.refresh(user)
-    return UserOut(
-        id=user.id, email=user.email, full_name=user.full_name,
-        role=user.role_name, is_active=user.is_active, created_at=user.created_at,
-    )
+    return _user_out(user)
 
 
 @router.get("/users", response_model=list[UserOut])
 def list_users(db: Session = Depends(get_db), admin: User = Depends(require_admin)) -> list[UserOut]:
     users = db.execute(select(User).order_by(User.created_at.desc())).scalars().all()
-    return [
-        UserOut(id=u.id, email=u.email, full_name=u.full_name, role=u.role_name,
-                is_active=u.is_active, created_at=u.created_at)
-        for u in users
-    ]
+    return [_user_out(u) for u in users]
 
 
 @router.patch("/users/{user_id}", response_model=UserOut)
@@ -86,17 +96,34 @@ def update_user(
     user = db.get(User, user_id)
     if user is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "User not found")
+
+    if body.email is not None and body.email != user.email:
+        clash = db.execute(select(User).where(User.email == body.email)).scalar_one_or_none()
+        if clash is not None and clash.id != user.id:
+            raise HTTPException(status.HTTP_409_CONFLICT, "Email already registered")
+        user.email = body.email
     if body.full_name is not None:
         user.full_name = body.full_name
-    if body.is_active is not None:
-        user.is_active = body.is_active
     if body.password is not None:
         user.password_hash = hash_password(body.password)
     if body.role is not None:
         role = db.execute(select(Role).where(Role.name == body.role)).scalar_one_or_none()
         if role is None:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "Unknown role")
+        # Don't allow demoting the last admin.
+        if user.role_name == "admin" and body.role != "admin" and _admin_count(db) <= 1:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "Cannot demote the last admin")
         user.role_id = role.id
+    if body.is_active is not None:
+        # Don't allow deactivating the last admin.
+        if (
+            user.role_name == "admin"
+            and body.is_active is False
+            and _admin_count(db) <= 1
+        ):
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "Cannot deactivate the last admin")
+        user.is_active = body.is_active
+
     audit.record(
         db, action=AuditAction.USER_UPDATED, user_id=admin.id,
         ip_address=get_client_ip(request), target_type="user", target_id=user.id,
@@ -104,8 +131,35 @@ def update_user(
     )
     db.commit()
     db.refresh(user)
-    return UserOut(id=user.id, email=user.email, full_name=user.full_name,
-                   role=user.role_name, is_active=user.is_active, created_at=user.created_at)
+    return _user_out(user)
+
+
+@router.delete("/users/{user_id}")
+def delete_user(
+    request: Request,
+    user_id: str,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+) -> dict[str, str]:
+    """Delete a staff/admin account. Cannot delete yourself or the last admin."""
+    user = db.get(User, user_id)
+    if user is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "User not found")
+    if user.id == admin.id:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "You cannot delete your own account")
+    if user.role_name == "admin" and _admin_count(db) <= 1:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Cannot delete the last admin account")
+
+    # Revoke/remove the user's refresh tokens so no FK dangles.
+    db.execute(delete(RefreshToken).where(RefreshToken.user_id == user.id))
+    audit.record(
+        db, action=AuditAction.USER_DELETED, user_id=admin.id,
+        ip_address=get_client_ip(request), target_type="user", target_id=user.id,
+        detail={"email": user.email, "role": user.role_name}, commit=False,
+    )
+    db.delete(user)
+    db.commit()
+    return {"detail": "deleted"}
 
 
 # ----------------------------- Audit logs -----------------------------

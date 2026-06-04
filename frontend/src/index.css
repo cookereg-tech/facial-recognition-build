@@ -1,12 +1,33 @@
-@tailwind base;
+﻿@tailwind base;
 @tailwind components;
 @tailwind utilities;
 
+@layer base {
+  input,
+  textarea,
+  select {
+    @apply bg-navy-800 text-white;
+  }
+  ::placeholder {
+    @apply text-slate-400;
+  }
+}
+
 :root {
-  color-scheme: light;
+  color-scheme: dark;
 }
 
 body {
-  @apply bg-slate-100 text-slate-900 antialiased;
+  @apply bg-navy text-slate-200 antialiased;
   margin: 0;
+}
+
+h1, h2, h3 {
+  font-family: "Oswald", "Inter", ui-sans-serif, system-ui, sans-serif;
+  letter-spacing: 0.025em;
+}
+
+/* Keep text dark and readable inside light cards (and light-styled inputs). */
+.bg-white {
+  color: #0f172a;
 }

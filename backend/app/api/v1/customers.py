@@ -1,4 +1,4 @@
-"""Customer CRUD, photo enrolment, and full deletion (right-to-erasure)."""
+﻿"""Customer CRUD, photo enrolment/removal, and full deletion (right-to-erasure)."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from fastapi import (
     UploadFile,
     status,
 )
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_client_ip, require_admin, require_staff
@@ -20,6 +20,8 @@ from app.core.encryption import decrypt_str, encrypt_str
 from app.db.session import get_db
 from app.models.consent import ConsentRecord
 from app.models.customer import ConsentStatus, Customer
+from app.models.embedding import FaceEmbedding
+from app.models.photo import CustomerPhoto
 from app.models.user import User
 from app.recognition.engine import engine
 from app.schemas.customer import (
@@ -56,8 +58,6 @@ def create_customer(
     db: Session = Depends(get_db),
     user: User = Depends(require_staff),
 ) -> CustomerDetail:
-    """Create a profile. Requires a valid, unbound, non-withdrawn consent record —
-    enforcing 'never enrol without consent'."""
     consent = db.get(ConsentRecord, body.consent_id)
     if consent is None:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Consent record not found")
@@ -95,7 +95,6 @@ async def add_photos(
     db: Session = Depends(get_db),
     user: User = Depends(require_staff),
 ) -> CustomerDetail:
-    """Attach one or more profile photos and generate encrypted embeddings from each."""
     customer = db.get(Customer, customer_id)
     if customer is None or customer.is_deleted:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Customer not found")
@@ -119,7 +118,39 @@ async def add_photos(
         detail={"photos_added": added}, commit=False,
     )
     db.commit()
-    engine.reload(db)  # new embeddings for a consenting customer → refresh index
+    engine.reload(db)
+    db.refresh(customer)
+    return _to_detail(customer)
+
+
+@router.delete("/{customer_id}/photos/{photo_id}", response_model=CustomerDetail)
+def delete_photo(
+    request: Request,
+    customer_id: str,
+    photo_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_staff),
+) -> CustomerDetail:
+    """Remove a single profile photo, its file, and the embedding derived from it."""
+    customer = db.get(Customer, customer_id)
+    if customer is None or customer.is_deleted:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Customer not found")
+    photo = db.get(CustomerPhoto, photo_id)
+    if photo is None or photo.customer_id != customer_id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Photo not found")
+
+    # Delete the embedding(s) from this photo so its biometric data is gone too.
+    db.execute(delete(FaceEmbedding).where(FaceEmbedding.photo_id == photo_id))
+    storage.delete(photo.storage_path)
+    db.delete(photo)
+
+    audit.record(
+        db, action=AuditAction.CUSTOMER_UPDATED, user_id=user.id,
+        ip_address=get_client_ip(request), target_type="customer", target_id=customer.id,
+        detail={"photo_removed": photo_id}, commit=False,
+    )
+    db.commit()
+    engine.reload(db)  # gallery changed -> rebuild the recognition index
     db.refresh(customer)
     return _to_detail(customer)
 
@@ -190,8 +221,6 @@ def delete_customer(
     db: Session = Depends(get_db),
     user: User = Depends(require_admin),
 ) -> dict[str, str]:
-    """Full erasure: removes embeddings, photos (incl. files), consent, and the profile.
-    Admin only. Audited."""
     customer = db.get(Customer, customer_id)
     if customer is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Customer not found")
@@ -204,7 +233,7 @@ def delete_customer(
         ip_address=get_client_ip(request), target_type="customer", target_id=customer.id,
         detail={"full_name_redacted": True}, commit=False,
     )
-    db.delete(customer)  # cascades to photos, embeddings, consents
+    db.delete(customer)
     db.commit()
     engine.reload(db)
     return {"detail": "deleted"}

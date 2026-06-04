@@ -228,3 +228,12 @@ node_modules/
 frontend/dist/
 frontend/.vite/
 *.tsbuildinfo
+
+# Local secrets and data - never commit
+.env
+backend/.env
+backend/.venv/
+**/__pycache__/
+*.db
+backend/crs.db
+crs-media/

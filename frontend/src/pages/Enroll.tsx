@@ -1,7 +1,8 @@
-import { useState } from "react";
+﻿import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../api";
 import SignaturePad from "../components/SignaturePad";
+import PhotoCapture from "../components/PhotoCapture";
 
 type Step = "consent" | "details" | "photos" | "done";
 
@@ -15,7 +16,8 @@ export default function Enroll() {
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
   const [notes, setNotes] = useState("");
-  const [files, setFiles] = useState<FileList | null>(null);
+  const [pending, setPending] = useState<Blob[]>([]);
+  const [useCamera, setUseCamera] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -57,8 +59,17 @@ export default function Enroll() {
     }
   }
 
+  function addFiles(list: FileList | null) {
+    if (!list) return;
+    setPending((p) => [...p, ...Array.from(list)]);
+  }
+
+  function removePending(idx: number) {
+    setPending((p) => p.filter((_, i) => i !== idx));
+  }
+
   async function submitPhotos() {
-    if (!files || files.length === 0) {
+    if (pending.length === 0) {
       setStep("done");
       return;
     }
@@ -66,7 +77,7 @@ export default function Enroll() {
     setError(null);
     try {
       const form = new FormData();
-      Array.from(files).forEach((f) => form.append("files", f));
+      pending.forEach((b, i) => form.append("files", b, `photo_${i}.jpg`));
       await api.post(`/customers/${customerId}/photos`, form);
       setStep("done");
     } catch {
@@ -147,13 +158,57 @@ export default function Enroll() {
       {step === "photos" && (
         <div className="space-y-3">
           <label className="text-sm font-medium">Profile photos (one or more)</label>
-          <input type="file" accept="image/*" multiple onChange={(e) => setFiles(e.target.files)} />
+
+          <div className="flex gap-2 text-sm">
+            <button
+              type="button"
+              onClick={() => setUseCamera(false)}
+              className={`rounded px-3 py-1 ${!useCamera ? "bg-slate-900 text-white" : "bg-slate-200"}`}
+            >
+              Upload files
+            </button>
+            <button
+              type="button"
+              onClick={() => setUseCamera(true)}
+              className={`rounded px-3 py-1 ${useCamera ? "bg-slate-900 text-white" : "bg-slate-200"}`}
+            >
+              Use camera
+            </button>
+          </div>
+
+          {useCamera ? (
+            <PhotoCapture onAdd={(b) => setPending((p) => [...p, b])} />
+          ) : (
+            <input type="file" accept="image/*" multiple onChange={(e) => addFiles(e.target.files)} />
+          )}
+
+          {pending.length > 0 && (
+            <div className="grid grid-cols-4 gap-2">
+              {pending.map((b, i) => (
+                <div key={i} className="relative">
+                  <img
+                    src={URL.createObjectURL(b)}
+                    alt=""
+                    className="aspect-square object-cover rounded bg-slate-100 w-full"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => removePending(i)}
+                    className="absolute top-0 right-0 bg-red-600 text-white text-xs rounded-bl px-1"
+                  >
+                    x
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
           <button
             onClick={submitPhotos}
             disabled={busy}
             className="bg-slate-900 text-white rounded px-4 py-2 disabled:opacity-50"
           >
-            {files && files.length ? "Upload & Generate Embeddings" : "Skip"}
+            {pending.length ? `Upload ${pending.length} photo(s) & Generate Embeddings` : "Skip"}
           </button>
         </div>
       )}

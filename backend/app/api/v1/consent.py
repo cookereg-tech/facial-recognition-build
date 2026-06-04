@@ -1,8 +1,9 @@
-"""Consent capture and withdrawal.
+﻿"""Consent capture, withdrawal, and re-grant.
 
-Consent is recorded BEFORE a customer profile exists (the workflow is: detect → request
-consent → opt-in + signature → only then create profile). The returned consent id is
-passed to ``POST /customers`` to bind it to the new profile.
+Consent is recorded BEFORE a customer profile exists (the workflow is: detect -> request
+consent -> opt-in + signature -> only then create profile). The returned consent id is
+passed to ``POST /customers`` to bind it to the new profile. After a withdrawal, consent
+can be re-granted with a fresh signature, which returns the customer to recognition.
 """
 
 from __future__ import annotations
@@ -83,6 +84,46 @@ def withdraw_consent(
         note=body.reason, commit=False,
     )
     db.commit()
-    engine.reload(db)  # consenting set changed → drop from index
+    engine.reload(db)  # consenting set changed -> drop from index
     db.refresh(latest)
     return ConsentOut.model_validate(latest)
+
+
+@router.post("/{customer_id}/regrant", response_model=ConsentOut, status_code=status.HTTP_201_CREATED)
+def regrant_consent(
+    request: Request,
+    customer_id: str,
+    body: ConsentCreate,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_staff),
+    user_agent: str | None = Depends(get_user_agent),
+) -> ConsentOut:
+    """Re-grant consent after a withdrawal: capture a fresh signed opt-in bound to the
+    existing customer, flip them back to ACTIVE, and return them to recognition."""
+    customer = db.get(Customer, customer_id)
+    if customer is None or customer.is_deleted:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Customer not found")
+    if customer.consent_status == ConsentStatus.ACTIVE.value:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Consent is already active")
+
+    record = ConsentRecord(
+        customer_id=customer.id,
+        signature_encrypted=encrypt_str(body.signature),
+        consented_at=datetime.now(UTC),
+        staff_user_id=user.id,
+        consent_text_version=body.consent_text_version,
+    )
+    db.add(record)
+    db.flush()
+    customer.consent_status = ConsentStatus.ACTIVE.value
+
+    audit.record(
+        db, action=AuditAction.CONSENT_COLLECTED, user_id=user.id,
+        ip_address=get_client_ip(request), user_agent=user_agent,
+        target_type="customer", target_id=customer.id,
+        detail={"regrant": True, "consent_id": record.id}, commit=False,
+    )
+    db.commit()
+    engine.reload(db)  # consenting set changed -> re-enter index
+    db.refresh(record)
+    return ConsentOut.model_validate(record)
